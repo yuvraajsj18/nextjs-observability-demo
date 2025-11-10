@@ -1,0 +1,44 @@
+services:
+  otel-collector:
+    image: ${OTELCOL_IMG:-otel/opentelemetry-collector-contrib:latest}
+    command:
+      - "--config=/etc/otelcol-contrib/config.yaml"
+    ports:
+      - "4317:4317"
+      - "4318:4318"
+      - "8889:8889"
+      - "1888:1888"
+      - "55679:55679"
+    volumes:
+      - ./otel-collector-config.yaml:/etc/otelcol-contrib/config.yaml:ro
+    env_file:
+      - ./.env
+    depends_on:
+      - jaeger-all-in-one
+      - zipkin-all-in-one
+    environment:
+      - SIGNOZ_ENDPOINT=${SIGNOZ_ENDPOINT}
+      - SIGNOZ_INGESTION_KEY=${SIGNOZ_INGESTION_KEY}
+
+  jaeger-all-in-one:
+    image: jaegertracing/all-in-one:1.58
+    ports:
+      - "16686:16686"
+      - "14268:14268"
+      - "14250:14250"
+
+  zipkin-all-in-one:
+    image: openzipkin/zipkin:3
+    ports:
+      - "9411:9411"
+
+  prometheus:
+    image: prom/prometheus:v2.55.0
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yaml"
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus.yaml:/etc/prometheus/prometheus.yaml:ro
+
+volumes: {}

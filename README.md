@@ -1,109 +1,198 @@
-<a href="https://demo-nextjs-with-supabase.vercel.app/">
-  <img alt="Next.js and Supabase Starter Kit - the fastest way to build apps with Next.js and Supabase" src="https://demo-nextjs-with-supabase.vercel.app/opengraph-image.png">
-  <h1 align="center">Next.js and Supabase Starter Kit</h1>
-</a>
+# Monitor Next.js with OpenTelemetry + SigNoz
 
-<p align="center">
- The fastest way to build apps with Next.js and Supabase
-</p>
+This repository follows the SigNoz instrumentation guide for the `with-supabase` Next.js template. It demonstrates how to capture traces, metrics, and logs locally with Jaeger/Zipkin and forward the same flows to SigNoz for production-grade observability.
 
-<p align="center">
-  <a href="#features"><strong>Features</strong></a> ·
-  <a href="#demo"><strong>Demo</strong></a> ·
-  <a href="#deploy-to-vercel"><strong>Deploy to Vercel</strong></a> ·
-  <a href="#clone-and-run-locally"><strong>Clone and run locally</strong></a> ·
-  <a href="#feedback-and-issues"><strong>Feedback and issues</strong></a>
-  <a href="#more-supabase-examples"><strong>More Examples</strong></a>
-</p>
-<br/>
+## 1. Create and Configure the App
 
-## Features
+```bash
+npx create-next-app@latest nextjs-observability-demo --example with-supabase
+cd nextjs-observability-demo
+cp .env.example .env.local
+```
 
-- Works across the entire [Next.js](https://nextjs.org) stack
-  - App Router
-  - Pages Router
-  - Middleware
-  - Client
-  - Server
-  - It just works!
-- supabase-ssr. A package to configure Supabase Auth to use cookies
-- Password-based authentication block installed via the [Supabase UI Library](https://supabase.com/ui/docs/nextjs/password-based-auth)
-- Styling with [Tailwind CSS](https://tailwindcss.com)
-- Components with [shadcn/ui](https://ui.shadcn.com/)
-- Optional deployment with [Supabase Vercel Integration and Vercel deploy](#deploy-your-own)
-  - Environment variables automatically assigned to Vercel project
+Update `.env.local` with your Supabase credentials and the OpenTelemetry env vars that ship spans/logs to the local collector:
 
-## Demo
+```env
+NEXT_PUBLIC_SUPABASE_URL=your_supabase_url
+NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=your_supabase_anon_key
+OTEL_SERVICE_NAME=nextjs-observability-demo
+OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
+OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://localhost:4318/v1/traces
+OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf
+OTEL_LOG_LEVEL=debug
+NEXT_OTEL_VERBOSE=1
+```
 
-You can view a fully working demo at [demo-nextjs-with-supabase.vercel.app](https://demo-nextjs-with-supabase.vercel.app/).
+> `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` is optional—if you omit it, the log exporter uses the base `OTEL_EXPORTER_OTLP_ENDPOINT` and appends `/v1/logs`.
 
-## Deploy to Vercel
+## 2. Auto-Instrument Next.js
 
-Vercel deployment will guide you through creating a Supabase account and project.
+The root-level `instrumentation.ts` registers [`@vercel/otel`](https://nextjs.org/docs/app/guides/open-telemetry), enables fetch context propagation, and spins up the OpenTelemetry logs exporter so traces + logs share the same `traceId`/`spanId` automatically:
 
-After installation of the Supabase integration, all relevant environment variables will be assigned to the project so the deployment is fully functioning.
+```ts
+import { registerOTel } from '@vercel/otel'
+import { initializeLogsExporter } from './lib/logs-exporter'
 
-[![Deploy with Vercel](https://vercel.com/button)](https://vercel.com/new/clone?repository-url=https%3A%2F%2Fgithub.com%2Fvercel%2Fnext.js%2Ftree%2Fcanary%2Fexamples%2Fwith-supabase&project-name=nextjs-with-supabase&repository-name=nextjs-with-supabase&demo-title=nextjs-with-supabase&demo-description=This+starter+configures+Supabase+Auth+to+use+cookies%2C+making+the+user%27s+session+available+throughout+the+entire+Next.js+app+-+Client+Components%2C+Server+Components%2C+Route+Handlers%2C+Server+Actions+and+Middleware.&demo-url=https%3A%2F%2Fdemo-nextjs-with-supabase.vercel.app%2F&external-id=https%3A%2F%2Fgithub.com%2Fvercel%2Fnext.js%2Ftree%2Fcanary%2Fexamples%2Fwith-supabase&demo-image=https%3A%2F%2Fdemo-nextjs-with-supabase.vercel.app%2Fopengraph-image.png)
+export function register() {
+  registerOTel({
+    serviceName: process.env.OTEL_SERVICE_NAME ?? 'nextjs-observability-demo',
+    instrumentationConfig: {
+      fetch: {
+        propagateContextUrls: [/jsonplaceholder\.typicode\.com/, /httpbin\.org/],
+        resourceNameTemplate: '{http.method} {http.host}{http.target}',
+      },
+    },
+  })
 
-The above will also clone the Starter kit to your GitHub, you can clone that locally and develop locally.
+  initializeLogsExporter()
+}
+```
 
-If you wish to just develop locally and not deploy to Vercel, [follow the steps below](#clone-and-run-locally).
+Just run the dev server (append `-- --port 3001` if you prefer to mirror the article’s alternate port):
 
-## Clone and run locally
+```bash
+npm run dev
+curl http://localhost:3000/auth/login
+```
 
-1. You'll first need a Supabase project which can be made [via the Supabase dashboard](https://database.new)
+Next.js logs now include instrumentation build messages plus detailed span emission thanks to `NEXT_OTEL_VERBOSE=1`.
 
-2. Create a Next.js app using the Supabase Starter template npx command
+## 3. Structured Logging with Trace Correlation
 
-   ```bash
-   npx create-next-app --example with-supabase with-supabase-app
+### 3.1 Install the logging toolchain
+
+```bash
+npm install -E \
+  @opentelemetry/api@1.9.0 \
+  @opentelemetry/resources@2.2.0 \
+  @opentelemetry/semantic-conventions@1.38.0 \
+  @opentelemetry/api-logs@0.207.0 \
+  @opentelemetry/sdk-logs@0.207.0 \
+  @opentelemetry/exporter-logs-otlp-http@0.207.0 \
+  pino
+```
+
+Why these versions?
+
+- `@opentelemetry/api@1.9.0` keeps us `<1.10.0`, which is the range required by the 0.207.x log SDK while still satisfying `@vercel/otel`.
+- `@opentelemetry/resources@2.2.0` (and matching semantic conventions) meets `@vercel/otel`'s `>=2.0.0` peer requirement, which eliminates runtime errors such as `attributeCountLimit` being undefined when the logger provider boots.
+
+Together with the `0.207.x` log packages, this combo prevents TypeScript/runtime issues like `addLogRecordProcessor` missing on `LoggerProvider`.
+
+### 3.2 Server logger (`lib/logger.ts` + `lib/logs-exporter.ts`)
+
+- `logger` exposes `debug/info/warn/error` plus helpers like `request`, `externalCall`, `performance`, etc.
+- Every log automatically picks up the active span context via `@opentelemetry/api` and mirrors the entry to `console`.
+- On the server it forwards the entry to `exportLogEntry`, which uses `LoggerProvider`, `BatchLogRecordProcessor`, and `OTLPLogExporter` (HTTP/Protobuf) to send structured logs to `http://localhost:4318/v1/logs` (override with `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT`).
+- `shutdownLogsExporter()` is available if you need explicit teardown during tests.
+
+### 3.3 Optional high-performance console logging (`lib/pino-logger.ts`)
+
+Use `serverLogger.info(...)` when you want Pino-formatted output on the server (e.g., JSON logs in containerized prod). It still injects span context via `mixin`, and you can add helpers such as `logExternalCall` or `logDbOperation` for richer metadata.
+
+### 3.4 Browser logging + ingestion API
+
+- `lib/browser-logger.ts` is a `'use client'` module that buffers logs in memory, enriches each entry with session IDs, URLs, user agents, and trace context, and periodically POSTS everything to `/api/logs`.
+- Global `error` + `unhandledrejection` handlers automatically send fatal events with stack traces to the backend.
+- `app/api/logs/route.ts` validates the payload, tags every entry with `source="browser"`, and simply delegates to the server-side `logger`, so browser logs flow through the exact same OpenTelemetry exporter and hit SigNoz next to server logs.
+
+### 3.5 Demo page (`/logs-demo`)
+
+Visit `/logs-demo` to trigger:
+
+1. A **server action** that emits both an info log and a simulated error via `logger`.
+2. Two **client buttons** wired to `browserLog.info` / `browserLog.error`.
+
+Open SigNoz → Logs, filter by `service.name="nextjs-observability-demo"`, and switch between `source="server"` and `source="browser"` to verify end-to-end ingestion. Click any log’s trace ID to jump straight into the distributed trace view.
+
+## 4. Run the Collector + Jaeger Dev Stack
+
+A portable stack that mirrors the Vercel dev setup lives in `infra/observability/`:
+
+```bash
+cd infra/observability
+cp .env.example .env  # fill in SigNoz creds when ready
+OTELCOL_IMG=otel/opentelemetry-collector-contrib:latest docker compose up -d
+``` 
+
+Services that come online:
+
+- OpenTelemetry Collector (ports `4317`, `4318`, health `1888`, Prom endpoint `8889`)
+- Jaeger UI on [http://localhost:16686](http://localhost:16686)
+- Zipkin UI on [http://localhost:9411](http://localhost:9411)
+- Prometheus on [http://localhost:9090](http://localhost:9090)
+
+Check status and logs:
+
+```bash
+docker compose ps
+docker compose logs otel-collector --tail=20
+```
+
+### `otel-collector-config.yaml`
+
+The collector accepts OTLP over HTTP/GRPC, batches data, and fans out to Jaeger, Zipkin, Prometheus, and SigNoz simultaneously:
+
+- Local debugging: `debug`, `zipkin`, `otlp/jaeger`
+- Production forwarding: `otlp/signoz`
+- Structured logs: `logs` pipeline → `debug` + `otlp/signoz`
+
+Use the provided `prometheus.yaml` if you want to scrape the collector’s Prom exporter automatically.
+
+## 5. Wire Up SigNoz
+
+1. Create a SigNoz Cloud account and grab the ingestion key + regional endpoint (`ingest.<region>.signoz.cloud:443`).
+2. Populate `infra/observability/.env`:
+
+   ```env
+   SIGNOZ_ENDPOINT=ingest.us.signoz.cloud:443
+   SIGNOZ_INGESTION_KEY=your-signoz-key
    ```
 
-   ```bash
-   yarn create next-app --example with-supabase with-supabase-app
-   ```
+3. Restart the stack to pick up the secrets:
 
    ```bash
-   pnpm create next-app --example with-supabase with-supabase-app
+   docker compose down
+   docker compose up -d
+   docker compose logs otel-collector | grep signoz
    ```
 
-3. Use `cd` to change into the app's directory
+4. Generate traffic again (`curl http://localhost:3000/protected`). The SigNoz “Services” tab should now list `nextjs-observability-demo`. Dive into APM charts (latency, RPS, Apdex) and pivot directly into the correlated traces/logs.
 
-   ```bash
-   cd with-supabase-app
-   ```
+> You can technically export spans directly from `@vercel/otel` using `OTLPHttpJsonTraceExporter`, but keeping the collector in the middle allows dual-delivery (Jaeger + SigNoz) and better batching/retries.
 
-4. Rename `.env.example` to `.env.local` and update the following:
+## 6. Troubleshooting Cheatsheet
 
-  ```env
-  NEXT_PUBLIC_SUPABASE_URL=[INSERT SUPABASE PROJECT URL]
-  NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=[INSERT SUPABASE PROJECT API PUBLISHABLE OR ANON KEY]
-  ```
-  > [!NOTE]
-  > This example uses `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`, which refers to Supabase's new **publishable** key format.
-  > Both legacy **anon** keys and new **publishable** keys can be used with this variable name during the transition period. Supabase's dashboard may show `NEXT_PUBLIC_SUPABASE_ANON_KEY`; its value can be used in this example.
-  > See the [full announcement](https://github.com/orgs/supabase/discussions/29260) for more information.
+| Issue | Cause | Fix |
+| --- | --- | --- |
+| Collector keeps restarting | Bad YAML or invalid env vars | `docker compose logs otel-collector` |
+| `onError` logs from Next.js | Collector unreachable | Ensure `OTEL_EXPORTER_OTLP_*` use `http://localhost:4318` and the stack is running |
+| No data in SigNoz | Missing key/region | Double-check `.env` secrets and restart compose |
+| Docker won’t start | Docker Desktop stopped | Start Docker manually, then rerun compose |
+| No fetch spans | `NEXT_OTEL_FETCH_DISABLED=1` set | Remove the env var to re-enable auto fetch instrumentation |
+| Browser logs missing | `/api/logs` failing or collector logs pipeline disabled | Check browser devtools + SigNoz log filters and confirm the `logs` pipeline is enabled |
 
-  Both `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` can be found in [your Supabase project's API settings](https://supabase.com/dashboard/project/_?showConnect=true)
+## 7. Useful Commands
 
-5. You can now run the Next.js local development server:
+```bash
+# Local dev (port 3000 by default)
+npm run dev
 
-   ```bash
-   npm run dev
-   ```
+# Trigger Edge/Node spans
+curl http://localhost:3000
+curl http://localhost:3000/protected
+curl http://localhost:3000/auth/login
 
-   The starter kit should now be running on [localhost:3000](http://localhost:3000/).
+# Verbose instrumentation debugging
+NEXT_OTEL_VERBOSE=1 npm run dev
 
-6. This template comes with the default shadcn/ui style initialized. If you instead want other ui.shadcn styles, delete `components.json` and [re-install shadcn/ui](https://ui.shadcn.com/docs/installation/next)
+# Send structured browser logs manually
+curl -X POST http://localhost:3000/api/logs \
+  -H "content-type: application/json" \
+  -d '[{"level":"info","message":"hello from curl","context":{"source":"browser"}}]'
 
-> Check out [the docs for Local Development](https://supabase.com/docs/guides/getting-started/local-development) to also run Supabase locally.
+# Generate load for dashboards
+for i in {1..10}; do curl -s http://localhost:3000/protected > /dev/null; done
+```
 
-## Feedback and issues
-
-Please file feedback and issues over on the [Supabase GitHub org](https://github.com/supabase/supabase/issues/new/choose).
-
-## More Supabase examples
-
-- [Next.js Subscription Payments Starter](https://github.com/vercel/nextjs-subscription-payments)
-- [Cookie-based Auth and the Next.js 13 App Router (free course)](https://youtube.com/playlist?list=PL5S4mPUpp4OtMhpnp93EFSo42iQ40XjbF)
-- [Supabase Auth and the Next.js App Router](https://github.com/supabase/supabase/tree/master/examples/auth/nextjs)
+From here you can expand with custom instrumentations (e.g., manual spans around DB queries), add logs via OTLP log pipelines, or deploy the collector stack on the same cluster where your Next.js app runs.
